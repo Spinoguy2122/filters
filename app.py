@@ -1,64 +1,68 @@
-import cv2
-import numpy as np
+import cv2, mediapipe as mp, numpy as np
+from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+import screen_brightness_control as sbc
 
-def apply_filter(image, ftype):
-    img = image.copy()
-    if ftype =="red_tint": 
-        img[:,:,1]= img[:,:,0]=0
-    elif ftype =="green_tint": 
-        img[:,:,0]= img[:,:,2]=0
-    elif ftype =="blue_tint": 
-            img[:,:,1]= img[:,:,2]=0
-    elif ftype =="sobel":
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        sx= cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
-        sy= cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
-        sob = cv2.bitwise_or(sx.astype('uint8'), sy.astype('uint8'))
-        img = cv2.cvtColor(sob, cv2.COLOR_GRAY2BGR)
-    elif ftype =="canny":
-         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-         can = cv2.Canny(gray, 100, 200)
-         img = cv2.cvtColor(can, cv2.COLOR_GRAY2BGR)
-    elif ftype== "cartoon":
-         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-         gray = cv2.medianBlur(gray, 5)
-         edges = cv2.adaptiveThreshold(gray, 255,  cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 9, 9)
-         color = cv2.bilateralFilter(img, 9,300,300)
-         img = cv2.bitwise_and(color, color, mask=edges)
-    return img
-def main():
-     cap = cv2.VideoCapture(0)
-     if not cap.isOpened():
-        print("camera doesnt open")
-        return
-     ftype="original"
-     print("Press 'r' for red tint, 'g' for green tint, 'b' for blue tint, 's' for sobel, 'c' for canny, 't' for cartoon,  and 'q' to quit.")
-     while True:
-          ret, frame = cap.read()
-          if not ret:
-              print("Failed to grab frame")
-              break
-          out = apply_filter(frame, ftype)
-          cv2.imshow("filter", out)
-          key = cv2.waitKey(1) & 0xFF
-          if key == ord('r'):
-                ftype = "red_tint"
-          elif key == ord('g'):
-                ftype = "green_tint"
-          elif key == ord('b'):
-                ftype = "blue_tint"
-          elif key == ord('s'):
-                ftype = "sobel"
-          elif key == ord('c'):
-                ftype = "canny"
-          elif key == ord('t'):
-                ftype = "cartoon"
-          elif key == ord('q'):
-                break
-     cap.release()
-     cv2.destroyAllWindows()
-if __name__ == "__main__":
-    main()
-     
-            
-        
+Hands = mp.solutions.hands
+hands = Hands.Hands(min_detection_confidence=0.7, min_tracking_confidence=0.5)
+draw = mp.solutions.drawing_utils
+TH, IX = Hands.HandLandmark.THUMP_TIP, Hands.handLandmark.INDEX_FINGER_TIP
+
+try:
+    dev = AudioUtilities.GetDefaultOutputDevice() if hasattr(AudioUtilities, "GetDefaultOutputDevice") else AudioUtilities.GetSpeakers()
+    volctl = dev.EndpointVolume.QueryInterface(IAudioEndpointVolume)
+    minv, maxv, _ = volctl.GetVolumeRange()[:2]
+except Exception as e:
+    print("error"); exit()
+cap = cv2.VideoCapture(0)
+if not cap.isOpened(): print("error"); exit()
+
+WIN = "Hand gesture control"; cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
+
+while True:
+    ok, img = cap.read()
+    if not ok: print("error"); break
+    img = cv2.flip(img, 1); h, w, _ = img.shape[:2]
+    res = hands.process(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+
+    if res.multi_hand_landmarks and res.multi_handedness:
+        for i, hand in enumerate(res.multi_hand_landmarks):
+            label = res.multi_handedness[i].classification[0].label
+            draw.draw_landmarks(img, hand, hands.HAND_CONNECTIONS)
+            lm = hand.landmark
+            tp = (int(lm[TH].x*w), int (lm[TH].y*h)); ip = (int(lm[IX].x*w), int(lm[IX].y*h))
+
+            cv2.circle(img, tp, 10, (255,0,0), cv2.FILLED); cv2.circle(img, ip, 10, (0,255,0), cv2.FILLED)
+
+            cv2.line(img, tp, ip, (0,0,255), 3)
+            dist = float(np.hypot(ip[0]-tp[0], ip[1]-tp[1]))
+
+            if label =="Left":
+                v = p.interp(dist, [30,300], [minv, maxv])
+                volctl.SetMasterVolumeLevel(v, None)
+                try: volctl.SetMasterVolumeLevel(v, None)
+                except Exception as e: print("error"); 
+                bar = int(np.interp(dist, [30,300], [400,150])); pct = int(np.interp(dist, [30,300], [0,100]))
+                cv2.rectangle(img, (50,150), (85,400), (255,0,0),2);
+                cv2.rectangle(img, (50,bar), (85,400), (255,0,0), cv2.FILLED)
+                cv2.putText(img, f"{pct}%", (40,450), cv2.FONT_HERSHEY_SIMPLEX, 1, (255,0,0), 3)
+
+
+            elif label =="Right":
+                b = p.interp(dist, [30,300], [0,100])
+                try: sbc.set_brightness(b)
+                except Exception as e: print("error");
+                bar = int(np.interp(dist, [30,300], [400,150])); x1, x2 = w-85, w-50
+                cv2.rectangle(img, (x1,150), (x2,400), (0,255,0),2);
+                cv2.rectangle(img, (x1,bar), (x2,400), (0,255,0), cv2.FILLED)
+                cv2.putText(img, f"{b}%", (w-110,450), cv2.FONT_HERSHEY_SIMPLEX, 1, (0,255,0), 3)
+
+    cv2.imshow(WIN, img)
+    k = cv2.waitKey(1) & 0xFF
+    if k in (27, ord('q')): break
+    try:
+        if cv2.getWindowProperty(WIN, cv2.WND_PROP_VISIBLE) < 1: break
+    except cv2.error:
+        break
+cap.release(); cv2.destroyAllWindows()
+
+
