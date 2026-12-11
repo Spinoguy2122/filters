@@ -1,0 +1,136 @@
+import sys
+import time
+from collections import Counter, deque
+
+import cv2
+import mediapipe as mp
+import pyautogui
+
+mp_hands = mp.solutions.hands
+mp_drawing = mp.solutions.drawing_utils
+HL = mp_hands.HandLandmark
+
+SCROLL_AMOUNT = 60
+SCROLL_INTERVAL = 0.08
+SMOOTHING_FRAMES = 6
+CAM_WIDTH, CAM_HEIGHT = 640, 480
+
+FINGERS = [
+    (HL.INDEX_FINGER_TIP, HL.INDEX_FINGER_PIP),
+    (HL.MIDDLE_FINGER_TIP, HL.MIDDLE_FINGER_PIP),
+    (HL.RING_FINGER_TIP, HL.RING_FINGER_PIP),
+    (HL.PINKY_TIP, HL.PINKY_PIP),
+]
+
+pyautogui.PAUSE = 0
+
+
+def dist(a, b):
+    return ((a.x - b.x) ** 2 + (a.y - b.y) ** 2) ** 0.5
+
+
+def detect_gesture(hand):
+    lm = hand.landmark
+    wrist = lm[HL.WRIST]
+
+    extended = sum(
+        dist(lm[tip], wrist) > dist(lm[pip], wrist) * 1.05 for tip, pip in FINGERS
+    )
+
+    pinky_base = lm[HL.PINKY_MCP]
+    thumb_open = dist(lm[HL.THUMB_TIP], pinky_base) > dist(lm[HL.THUMB_IP], pinky_base) * 1.1
+
+    total = extended + int(thumb_open)
+
+    if total == 5:
+        return "scroll_up"
+    if extended == 0:
+        return "scroll_down"
+    return "none"
+
+
+def main():
+    cap = cv2.VideoCapture(0)
+    if not cap.isOpened():
+        print("Error: Could not access the webcam.")
+        sys.exit(1)
+
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAM_WIDTH)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAM_HEIGHT)
+
+    recent = deque(maxlen=SMOOTHING_FRAMES)
+    last_scroll = 0.0
+    prev_time = time.time()
+    enabled = True
+
+    print("Gesture Scroll Control Active")
+    print("Open palm: Scroll Up")
+    print("Fist: Scroll Down")
+    print("Press 'p' to pause/resume, 'q' to quit")
+
+    try:
+        with mp_hands.Hands(
+            max_num_hands=1,
+            model_complexity=0,
+            min_detection_confidence=0.7,
+            min_tracking_confidence=0.7,
+        ) as hands:
+            while cap.isOpened():
+                success, frame = cap.read()
+                if not success:
+                    break
+
+                frame = cv2.flip(frame, 1)
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                rgb.flags.writeable = False
+                results = hands.process(rgb)
+
+                label = "None"
+                raw = "none"
+
+                if results.multi_hand_landmarks and results.multi_handedness:
+                    hand = results.multi_hand_landmarks[0]
+                    label = results.multi_handedness[0].classification[0].label
+                    raw = detect_gesture(hand)
+                    mp_drawing.draw_landmarks(frame, hand, mp_hands.HAND_CONNECTIONS)
+
+                recent.append(raw)
+                gesture = Counter(recent).most_common(1)[0][0]
+
+                now = time.time()
+                if enabled and now - last_scroll >= SCROLL_INTERVAL:
+                    if gesture == "scroll_up":
+                        pyautogui.scroll(SCROLL_AMOUNT)
+                        last_scroll = now
+                    elif gesture == "scroll_down":
+                        pyautogui.scroll(-SCROLL_AMOUNT)
+                        last_scroll = now
+
+                fps = 1.0 / max(now - prev_time, 1e-6)
+                prev_time = now
+
+                status = "ON" if enabled else "PAUSED"
+                color = (0, 255, 0) if enabled else (0, 165, 255)
+                cv2.putText(
+                    frame,
+                    f"{status} | FPS: {int(fps)} | Hand: {label} | Gesture: {gesture}",
+                    (10, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6,
+                    color,
+                    2,
+                )
+
+                cv2.imshow("Gesture Control", frame)
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord("q"):
+                    break
+                if key == ord("p"):
+                    enabled = not enabled
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()
